@@ -1,4 +1,4 @@
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 
 const h = (tag, props = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -235,7 +235,7 @@ class CamDeckCard extends HTMLElement {
       ],
       computeLabel: (s) => ({
         cameras: 'Cameras',
-        columns: 'Grid columns (blank fits the width)',
+        columns: 'Most grid columns (blank fits the width)',
         start: 'Open on this camera (name; blank shows the grid)',
         drag: 'Drag to pan and tilt',
         tap_to_center: 'Tap to centre',
@@ -387,8 +387,10 @@ class CamDeckCard extends HTMLElement {
   }
 
   renderGrid() {
-    const cols = Number(this.config.columns);
-    const style = cols ? `grid-template-columns:repeat(${cols},minmax(0,1fr))` : '';
+    const cols = Number(this.config.columns); // at most this many; narrow screens get fewer
+    const style = cols
+      ? `grid-template-columns:repeat(auto-fit,minmax(max(min(100%,260px),calc((100% - ${(cols - 1) * 4}px)/${cols} - 0.1px)),1fr))`
+      : '';
     return h('div', { class: 'grid', style }, ...this.cams.map((cam) => {
       const v = this.renderFrame(cam, false);
       return h('button', {

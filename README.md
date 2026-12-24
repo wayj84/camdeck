@@ -36,7 +36,7 @@ Tapo cameras turn in 5° steps, with a 5° minimum.
 
 ```yaml
 type: custom:camdeck-card
-columns: 3              # blank fits the width
+columns: 3              # at most this many; narrow screens get fewer
 start: Driveway         # open on this camera
 drag: true
 tap_to_center: true
@@ -52,6 +52,8 @@ cameras:
     positions:                            # HA doesn't list ONVIF presets, so name them here
       - { name: Door, preset: "1" }
 ```
+
+To play a go2rtc stream but still get a Tapo camera's controls, give both `entity` and `url`.
 
 Extra options per camera: `sd_entity`, `invert_pan`, `invert_tilt`, `fov` (degrees), and `controls` to set entities by hand (`left`, `right`, `up`, `down`, `angle`, `preset`, `privacy`).
 
