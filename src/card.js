@@ -1,4 +1,4 @@
-const VERSION = '0.1.1';
+const VERSION = '0.1.2';
 
 const h = (tag, props = {}, ...kids) => {
   const el = document.createElement(tag);
