@@ -1,0 +1,68 @@
+# CamDeck
+
+Live cameras for Home Assistant that you can drag to pan and tilt, with picture buttons for saved positions.
+
+## Before you install
+
+- **WebRTC Camera** (AlexxIT, from HACS) must be installed. CamDeck plays every stream through it.
+- Pan, tilt and saved positions need **Tapo: Cameras Control** (HACS) or Home Assistant's **ONVIF** integration.
+
+## Install
+
+1. In HACS (**Settings > Marketplace** on Home Assistant 2026.11 and later), add `https://github.com/wayj84/camdeck` as a custom repository of type **Dashboard**.
+2. Install CamDeck.
+3. Refresh the browser, then add the **CamDeck** card. It fills in your Tapo and ONVIF cameras.
+
+Without HACS: copy `dist/camdeck-card.js` to `/config/www/`, then add `/local/camdeck-card.js` as a JavaScript module under dashboard resources.
+
+## Using it
+
+| Do this | What happens |
+|---|---|
+| Tap a camera in the grid | Opens it in high quality |
+| Drag the picture | Turns the camera. You hold the picture, so pulling right looks left |
+| Tap a spot | Turns the camera to centre it |
+| Pinch, scroll or double tap | Zooms the picture. While zoomed, dragging moves the picture only |
+| Arrow keys | Turns the camera 10° |
+| Tap a saved position | Moves there. Its picture is taken about 8 seconds later |
+| Save this position / Edit | Adds or deletes positions on the camera (Tapo only) |
+| Padlock | Stops this device from moving cameras |
+
+Tapo cameras turn in 5° steps, with a 5° minimum.
+
+**If tap to centre misses,** press the crosshair button and tap the same object twice when asked. It measures how wide the lens sees.
+
+## Settings
+
+```yaml
+type: custom:camdeck-card
+columns: 3              # blank fits the width
+start: Driveway         # open on this camera
+drag: true
+tap_to_center: true
+cameras:
+  - entity: camera.driveway_hd_stream     # Tapo: SD stream and controls are found for you
+    name: Driveway
+  - url: my_go2rtc_stream                 # a go2rtc stream name
+    name: Shed
+  - url: rtsp://user:pass@192.168.1.50/stream1
+    sd_url: rtsp://user:pass@192.168.1.50/stream2
+    name: Gate
+  - entity: camera.onvif_cam
+    positions:                            # HA doesn't list ONVIF presets, so name them here
+      - { name: Door, preset: "1" }
+```
+
+Extra options per camera: `sd_entity`, `invert_pan`, `invert_tilt`, `fov` (degrees), and `controls` to set entities by hand (`left`, `right`, `up`, `down`, `angle`, `preset`, `privacy`).
+
+An `rtsp://` address in a dashboard shows its password to anyone who can read that dashboard, and WebRTC Camera only lets admins play raw addresses unless you change its options. A go2rtc stream name avoids both.
+
+## The label on each camera
+
+- **WebRTC**: lowest delay
+- **MSE**: used when WebRTC can't connect, such as through a tunnel
+- **Snapshots**: a still every 5 seconds while the stream keeps retrying
+
+## Development
+
+Edit `src/card.js`, then run `node build.mjs`.
