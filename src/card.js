@@ -1,4 +1,4 @@
-const VERSION = '0.1.2';
+const VERSION = '0.2.0';
 
 const h = (tag, props = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -237,7 +237,7 @@ class CamDeckCard extends HTMLElement {
         cameras: 'Cameras',
         columns: 'Most grid columns (blank fits the width)',
         start: 'Open on this camera (name; blank shows the grid)',
-        drag: 'Drag to pan and tilt',
+        drag: 'Draw a line to pan and tilt',
         tap_to_center: 'Tap to centre',
       })[s.name] || s.name,
     };
@@ -419,10 +419,14 @@ class CamDeckCard extends HTMLElement {
     v.reset = btn('mdi:magnify-minus-outline', 'Reset zoom', () => this.setZoom(1, 0, 0));
     v.reset.hidden = true;
     v.hud = h('div', { class: 'hud', role: 'status' });
+    v.line = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    v.line.setAttribute('class', 'line');
+    v.line.setAttribute('aria-hidden', 'true');
+    v.line.innerHTML = '<path class="edge"/><path/><circle class="from" r="5"/><circle class="to" r="15"/><circle class="from dot" r="3"/>';
     v.stage = h('div', {
       class: 'stage', tabindex: 0,
-      'aria-label': ctl.ptz ? 'Live view. Drag, tap or use the arrow keys to turn the camera.' : 'Live view',
-    }, v.move, v.cover, v.hud);
+      'aria-label': ctl.ptz ? 'Live view. Draw a line from the centre, tap, or use the arrow keys to turn the camera.' : 'Live view',
+    }, v.move, v.line, v.cover, v.hud);
     this.bindStage(v.stage, cam);
 
     v.strip = h('div', { class: 'strip' });
@@ -785,20 +789,15 @@ class CamDeckCard extends HTMLElement {
       const r = stage.getBoundingClientRect();
       return { x: ev.clientX - r.left, y: ev.clientY - r.top, w: r.width, h: r.height };
     };
-    const settle = () => {
-      move().classList.add('ease');
-      move().style.transform = '';
-      setTimeout(() => move() && move().classList.remove('ease'), 500);
-    };
-
     stage.addEventListener('pointerdown', (ev) => {
       if (ev.button || ev.target.closest('.cover')) return;
       stage.setPointerCapture(ev.pointerId);
       pts.set(ev.pointerId, at(ev));
       if (pts.size === 1) drag = { ...at(ev), zx: this.zoom.x, zy: this.zoom.y, moved: false };
       if (pts.size === 2) {
-        if (drag && drag.moved && this.zoom.k === 1) settle();
         drag = null;
+        this.showLine(null);
+        this.hud('', 0);
         const [a, b] = [...pts.values()];
         pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, k: this.zoom.k, zx: this.zoom.x, zy: this.zoom.y, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
       }
@@ -823,12 +822,14 @@ class CamDeckCard extends HTMLElement {
       drag.moved = true;
       if (this.zoom.k > 1) { this.setZoom(this.zoom.k, drag.zx + dx, drag.zy + dy); return; }
       if (!this.config.drag || !this.canMove(cam) || this.calib) return;
+      // The line always starts in the centre. Where it ends becomes the new centre.
       const f = this.fovOf(cam);
-      // You hold the picture: pulling it right turns the camera left.
-      drag.pan = (-dx / p.w) * f.h;
-      drag.tilt = (dy / p.h) * f.v;
-      move().style.transform = `translate(${dx}px,${dy}px)`;
-      this.hud(this.describe(this.snap(cam, drag.pan), this.snap(cam, drag.tilt)) || 'Drag further to turn', 0);
+      const x = clamp(p.x, 0, p.w);
+      const y = clamp(p.y, 0, p.h);
+      drag.pan = (x / p.w - 0.5) * f.h;
+      drag.tilt = (0.5 - y / p.h) * f.v;
+      this.showLine(p.w / 2, p.h / 2, x, y);
+      this.hud(this.describe(this.snap(cam, drag.pan), this.snap(cam, drag.tilt)) || 'Let go here to cancel', 0);
     });
 
     const end = (ev) => {
@@ -839,9 +840,10 @@ class CamDeckCard extends HTMLElement {
       if (!d) return;
       if (d.moved) {
         if (this.zoom.k > 1 || d.pan === undefined) return;
-        settle();
         this.hud('', 0);
-        if (ev.type === 'pointerup') this.turn(cam, d.pan, d.tilt);
+        const done = () => this.showLine(null);
+        if (ev.type === 'pointerup') this.turn(cam, d.pan, d.tilt).then(done, done);
+        else done();
         return;
       }
       if (ev.type !== 'pointerup') return;
@@ -883,6 +885,21 @@ class CamDeckCard extends HTMLElement {
     });
   }
 
+  showLine(x1, y1, x2, y2) {
+    const v = this.focus && this.views.get(this.focus);
+    if (!v || !v.line) return;
+    v.line.classList.toggle('on', x1 !== null);
+    if (x1 === null) return;
+    // Stop the line at the edge of the end ring.
+    const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+    const k = Math.max(0, len - 15) / len;
+    const d = `M${x1} ${y1}L${x1 + (x2 - x1) * k} ${y1 + (y2 - y1) * k}`;
+    v.line.querySelectorAll('path').forEach((e) => e.setAttribute('d', d));
+    v.line.querySelector('.from').setAttribute('transform', `translate(${x1} ${y1})`);
+    v.line.querySelector('.to').setAttribute('transform', `translate(${x2} ${y2})`);
+    v.line.querySelector('.dot').setAttribute('transform', `translate(${x2} ${y2})`);
+  }
+
   // Two taps on the same object, 20 degrees apart, give the lens width.
   async calibrate(cam) {
     if (this.calib) { this.calib = null; this.hud('Calibration cancelled'); return; }
@@ -919,7 +936,6 @@ button:focus-visible,.stage:focus-visible,input:focus-visible{outline:2px solid 
 .tile{position:relative;aspect-ratio:16/9;background:#000;overflow:hidden;display:block;width:100%}
 .move,.holder,.still,.cover{position:absolute;inset:0;width:100%;height:100%}
 .move{transform-origin:0 0}
-.move.ease{transition:transform .45s ease-out}
 .still{object-fit:contain;opacity:0}
 .still.on{opacity:1}
 .holder{opacity:0}
@@ -941,8 +957,11 @@ video{object-fit:contain;pointer-events:none}
 .tool{width:40px;height:40px;flex:none;border-radius:50%;display:grid;place-items:center}
 .tool.text{font-size:13px;font-weight:600}
 .tool:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
-.stage{position:relative;aspect-ratio:16/9;background:#000;overflow:hidden;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-.stage:active{cursor:grabbing}
+.stage{position:relative;aspect-ratio:16/9;background:#000;overflow:hidden;touch-action:none;cursor:crosshair;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.line{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:0;transition:opacity .25s;fill:none;stroke:#fff;stroke-width:3;stroke-linecap:round;filter:drop-shadow(0 0 2px rgba(0,0,0,.8))}
+.line.on{opacity:1}
+.line .edge{stroke:rgba(0,0,0,.55);stroke-width:7}
+.line .from{fill:#fff;stroke:none}
 .stage.static{cursor:default;touch-action:pan-y}
 .hud{position:absolute;inset-block-end:14px;left:50%;transform:translateX(-50%);max-width:90%;padding:7px 14px;border-radius:18px;background:rgba(0,0,0,.72);color:#fff;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;text-align:center}
 .hud.on{opacity:1}
@@ -962,7 +981,7 @@ video{object-fit:contain;pointer-events:none}
 .error{color:var(--error-color,#db4437);font-size:13px}
 .focus:fullscreen{height:100%;justify-content:center}
 .focus:fullscreen .stage{flex:1;min-height:0;aspect-ratio:auto!important}
-@media (prefers-reduced-motion:reduce){.move.ease,.hud{transition:none}}
+@media (prefers-reduced-motion:reduce){.line,.hud{transition:none}}
 `;
 
 if (!customElements.get('camdeck-player')) customElements.define('camdeck-player', CamDeckPlayer);
@@ -972,7 +991,7 @@ if (!window.customCards.some((c) => c.type === 'camdeck-card')) {
   window.customCards.push({
     type: 'camdeck-card',
     name: 'CamDeck',
-    description: 'Live cameras you can drag to pan and tilt, with picture buttons for saved positions',
+    description: 'Live cameras you aim by drawing a line, with picture buttons for saved positions',
     preview: false,
   });
 }

@@ -1,6 +1,6 @@
 # CamDeck
 
-Live cameras for Home Assistant that you can drag to pan and tilt, with picture buttons for saved positions.
+Live cameras for Home Assistant that you aim by drawing a line, with picture buttons for saved positions.
 
 ## Before you install
 
@@ -20,7 +20,7 @@ Without HACS: copy `dist/camdeck-card.js` to `/config/www/`, then add `/local/ca
 | Do this | What happens |
 |---|---|
 | Tap a camera in the grid | Opens it in high quality |
-| Drag the picture | Turns the camera. You hold the picture, so pulling right looks left |
+| Drag on the picture | Draws a line from the centre. Let go, and the camera turns so the end of the line becomes the new centre. Go back to the centre to cancel |
 | Tap a spot | Turns the camera to centre it |
 | Pinch, scroll or double tap | Zooms the picture. While zoomed, dragging moves the picture only |
 | Arrow keys | Turns the camera 10° |
@@ -38,7 +38,7 @@ Tapo cameras turn in 5° steps, with a 5° minimum.
 type: custom:camdeck-card
 columns: 3              # at most this many; narrow screens get fewer
 start: Driveway         # open on this camera
-drag: true
+drag: true              # draw a line to pan and tilt
 tap_to_center: true
 cameras:
   - entity: camera.driveway_hd_stream     # Tapo: SD stream and controls are found for you
