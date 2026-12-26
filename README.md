@@ -43,7 +43,8 @@ tap_to_center: true
 cameras:
   - entity: camera.driveway_hd_stream     # Tapo: SD stream and controls are found for you
     name: Driveway
-  - url: my_go2rtc_stream                 # a go2rtc stream name
+  - url: my_go2rtc_stream                 # video from a go2rtc stream name...
+    ptz_entity: camera.shed_hd_stream     # ...moved through this Tapo or ONVIF camera
     name: Shed
   - url: rtsp://user:pass@192.168.1.50/stream1
     sd_url: rtsp://user:pass@192.168.1.50/stream2
@@ -53,7 +54,7 @@ cameras:
       - { name: Door, preset: "1" }
 ```
 
-To play a go2rtc stream but still get a Tapo camera's controls, give both `entity` and `url`.
+The video source (`entity` or `url`) and the camera that moves (`ptz_entity`) are separate. Leave `ptz_entity` out when they are the same camera.
 
 Extra options per camera: `sd_entity`, `invert_pan`, `invert_tilt`, `fov` (degrees), and `controls` to set entities by hand (`left`, `right`, `up`, `down`, `angle`, `preset`, `privacy`).
 

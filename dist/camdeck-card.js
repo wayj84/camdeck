@@ -911,7 +911,7 @@ class VideoMSE {
     }
 }
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 
 const h = (tag, props = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -1068,14 +1068,22 @@ const TAPO = {
   privacy: /^switch\..*_privacy$/,
 };
 
+// The video source and the camera that does the moving can be different.
 function findControls(hass, cam) {
-  const entry = cam.entity && hass.entities && hass.entities[cam.entity];
-  const out = { platform: entry ? entry.platform : null };
+  const source = cam.ptz_entity || cam.entity;
+  const reg = hass.entities || {};
+  const entry = source && reg[source];
+  const out = { platform: entry ? entry.platform : null, source };
   if (out.platform === 'tapo_control' && entry.device_id) {
     for (const e of Object.values(hass.entities)) {
       if (e.device_id !== entry.device_id) continue;
       for (const key in TAPO) if (!out[key] && TAPO[key].test(e.entity_id)) out[key] = e.entity_id;
     }
+  }
+  const video = cam.entity && reg[cam.entity];
+  if (cam.ptz_entity && cam.entity && !(video && entry && video.device_id === entry.device_id)) {
+    delete out.hd; // these streams belong to the control camera, not the chosen video
+    delete out.sd;
   }
   Object.assign(out, cam.controls || {});
   if (cam.sd_entity) out.sd = cam.sd_entity;
@@ -1130,8 +1138,12 @@ class CamDeckCard extends HTMLElement {
               label_field: 'name',
               description_field: 'entity',
               fields: {
-                entity: { label: 'Camera entity', selector: camera },
-                url: { label: 'or stream address (rtsp://, onvif://, or a go2rtc name)', selector: text },
+                entity: { label: 'Video: camera', selector: camera },
+                url: { label: 'Video: or a WebRTC/go2rtc stream name, or rtsp:// address', selector: text },
+                ptz_entity: {
+                  label: 'Pan and tilt: Tapo or ONVIF camera (blank uses the video camera)',
+                  selector: { entity: { filter: [{ domain: 'camera', integration: 'tapo_control' }, { domain: 'camera', integration: 'onvif' }] } },
+                },
                 name: { label: 'Name', selector: text },
                 sd_entity: { label: 'Low-quality camera entity (Tapo finds this itself)', selector: camera },
                 sd_url: { label: 'Low-quality stream address', selector: text },
@@ -1163,7 +1175,7 @@ class CamDeckCard extends HTMLElement {
     this.cams = config.cameras.map((c, i) => {
       const cam = typeof c === 'string' ? (c.startsWith('camera.') ? { entity: c } : { url: c }) : { ...c };
       if (!cam.entity && !cam.url) throw new Error(`Camera ${i + 1} needs an entity or a url`);
-      cam.id = slug(cam.entity || cam.name || `camera_${i + 1}`);
+      cam.id = slug(cam.ptz_entity || cam.entity || cam.name || `camera_${i + 1}`);
       return cam;
     });
     this.config = { drag: true, tap_to_center: true, ...config };
@@ -1232,9 +1244,9 @@ class CamDeckCard extends HTMLElement {
 
   nameOf(cam) {
     if (cam.name) return cam.name;
-    const st = this._hass.states[cam.entity];
+    const st = this._hass.states[cam.entity || cam.ptz_entity];
     const n = st && st.attributes.friendly_name;
-    return n ? n.replace(/ (HD|SD) Stream$/i, '') : cam.entity || 'Camera';
+    return n ? n.replace(/ (HD|SD) Stream$/i, '') : cam.entity || cam.url || 'Camera';
   }
 
   state(id) { return id ? this._hass.states[id] : undefined; }
@@ -1416,7 +1428,7 @@ class CamDeckCard extends HTMLElement {
 
   refreshStill(cam, v) {
     const ctl = this.controls.get(cam);
-    const st = this.state(ctl.sd || ctl.hd);
+    const st = this.state(ctl.sd || ctl.hd || cam.ptz_entity);
     const pic = st && st.attributes.entity_picture;
     v.stillAt = Date.now();
     if (pic) v.still.src = this._hass.hassUrl(`${pic}&t=${v.stillAt}`);
@@ -1504,6 +1516,10 @@ class CamDeckCard extends HTMLElement {
         }, icon(this.manage ? 'mdi:check' : 'mdi:pencil'), this.manage ? 'Done' : 'Edit')));
     }
     const scroll = v.strip.scrollLeft;
+    if (!ctl.source) {
+      v.strip.hidden = false;
+      items.push(h('span', { class: 'hint' }, 'To move this camera, choose its pan and tilt camera in the card settings.'));
+    }
     v.strip.replaceChildren(...items);
     v.strip.scrollLeft = scroll;
   }
@@ -1516,7 +1532,7 @@ class CamDeckCard extends HTMLElement {
     this.setZoom(1, 0, 0);
     this.hud(`Moving to ${pos.name.trim()}`);
     const ok = ctl.platform === 'onvif'
-      ? await this.call('onvif', 'ptz', { move_mode: 'GotoPreset', preset: pos.id }, cam.entity)
+      ? await this.call('onvif', 'ptz', { move_mode: 'GotoPreset', preset: pos.id }, ctl.source)
       : await this.call('select', 'select_option', { option: pos.id }, ctl.preset);
     this.moving = false;
     if (!ok || this.focus !== cam) return;
@@ -1555,7 +1571,7 @@ class CamDeckCard extends HTMLElement {
       if (!name) { error.textContent = 'Type a name first'; return; }
       if (/^\d+$/.test(name)) { error.textContent = 'Tapo needs a name, not just a number'; return; }
       if (this.positions(cam).some((p) => p.name.trim() === name)) { error.textContent = 'That name is already used'; return; }
-      if (!await this.call('tapo_control', 'save_preset', { name }, cam.entity)) return;
+      if (!await this.call('tapo_control', 'save_preset', { name }, this.controls.get(cam).source)) return;
       close();
       this.active = name;
       this.hud(`Saved ${name}`);
@@ -1567,9 +1583,9 @@ class CamDeckCard extends HTMLElement {
 
   async deletePosition(cam, pos) {
     this.confirming = null;
-    const saved = (this.state(cam.entity).attributes.presets) || {};
+    const saved = ((this.state(this.controls.get(cam).source) || { attributes: {} }).attributes.presets) || {};
     const id = Object.keys(saved).find((k) => saved[k] === pos.name);
-    if (await this.call('tapo_control', 'delete_preset', { preset: id || pos.name }, cam.entity)) {
+    if (await this.call('tapo_control', 'delete_preset', { preset: id || pos.name }, this.controls.get(cam).source)) {
       delete this.thumbs[pos.id];
       this.saveData(`camdeck_thumbs_${cam.id}`, this.thumbs);
       this.hud(`Deleted ${pos.name.trim()}`);
@@ -1644,7 +1660,7 @@ class CamDeckCard extends HTMLElement {
       ok = await this.call('onvif', 'ptz', {
         move_mode: 'RelativeMove', [axis]: deg < 0 ? neg : pos,
         distance: clamp(Number((Math.abs(deg) / span).toFixed(2)), 0.01, 1), speed: 1,
-      }, cam.entity) && ok;
+      }, this.controls.get(cam).source) && ok;
     }
     return ok;
   }
@@ -1886,6 +1902,7 @@ video{object-fit:contain;pointer-events:none}
 .go img,.blank{display:grid;place-items:center;width:100%;aspect-ratio:16/9;object-fit:cover;opacity:1}
 .blank{color:var(--secondary-text-color)}
 .label{display:block;padding:6px 8px;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hint{color:var(--secondary-text-color);font-size:13px;padding:4px}
 .edit{display:flex;flex-direction:column;gap:6px;justify-content:center;flex:none}
 .action{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;min-height:36px;border-radius:8px;font-size:13px;white-space:nowrap;box-shadow:inset 0 0 0 1px var(--divider-color,#999);--mdc-icon-size:18px}
 .del{padding:8px;border-radius:8px;font-size:13px;color:var(--error-color,#db4437);box-shadow:inset 0 0 0 1px currentColor}
