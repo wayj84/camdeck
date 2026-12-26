@@ -61,6 +61,12 @@ active_entity: input_select.camdeck_camera   # lets automations choose the camer
 motion_hold: 30         # seconds to stay after motion
 drag: true              # draw a line to pan and tilt
 tap_to_center: true
+show_menu: true         # set any of these to false to hide it
+show_back: true
+show_positions: true
+show_edit: true         # the save and edit position buttons
+show_names: true
+show_status: true       # WebRTC, MSE or Snapshots
 cameras:
   - entity: camera.driveway_hd_stream     # Tapo: SD stream and controls are found for you
     name: Driveway
@@ -77,6 +83,8 @@ cameras:
 ```
 
 The video source (`entity` or `url`) and the camera that moves (`ptz_entity`) are separate. Leave `ptz_entity` out when they are the same camera.
+
+With the menu bar hidden, the back arrow sits on the video. Hide `show_back` too for a plain picture, but then only motion, an automation or reloading the page changes the camera. The padlock is in the menu bar, so unlock a screen before you hide it.
 
 Extra options per camera: `sd_entity`, `invert_pan`, `invert_tilt`, `fov` (degrees), and `controls` to set entities by hand (`left`, `right`, `up`, `down`, `angle`, `preset`, `privacy`).
 

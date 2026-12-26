@@ -1,4 +1,4 @@
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 
 const h = (tag, props = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -181,6 +181,15 @@ function findControls(hass, cam) {
 
 /* ------------------------------------------------------------------ card */
 
+// Everything shows unless it is set to false.
+const PARTS = {
+  show_menu: 'Menu bar above an open camera',
+  show_back: 'Back arrow',
+  show_positions: 'Saved positions',
+  show_edit: 'Save and edit position buttons',
+  show_names: 'Camera names',
+  show_status: 'Live status (WebRTC, MSE)',
+};
 const DEFAULT_FOV = 75;
 const MIN_SHOW = 8000; // two busy cameras never swap faster than this
 const TOUCH_PAUSE = 60000; // motion leaves you alone this long after a touch
@@ -257,6 +266,10 @@ class CamDeckCard extends HTMLElement {
         { name: 'motion_hold', default: 30, selector: { number: { min: 5, max: 600, mode: 'box', unit_of_measurement: 's' } } },
         { name: 'drag', default: true, selector: { boolean: {} } },
         { name: 'tap_to_center', default: true, selector: { boolean: {} } },
+        {
+          type: 'expandable', name: '', title: 'Show or hide', icon: 'mdi:eye', flatten: true,
+          schema: Object.keys(PARTS).map((name) => ({ name, default: true, selector: { boolean: {} } })),
+        },
       ],
       computeLabel: (s) => ({
         cameras: 'Cameras',
@@ -266,6 +279,7 @@ class CamDeckCard extends HTMLElement {
         motion_hold: 'Stay on a camera after motion for',
         drag: 'Draw a line to pan and tilt',
         tap_to_center: 'Tap to centre',
+        ...PARTS,
       })[s.name] || s.name,
     };
   }
@@ -407,6 +421,8 @@ class CamDeckCard extends HTMLElement {
 
   /* ------------------------------------------------------------ helpers */
 
+  shows(part) { return this.config[`show_${part}`] !== false; }
+
   nameOf(cam) {
     if (cam.name) return cam.name;
     const st = this._hass.states[cam.entity || cam.ptz_entity];
@@ -486,7 +502,8 @@ class CamDeckCard extends HTMLElement {
       return h('button', {
         class: 'tile', 'aria-label': `Open ${this.nameOf(cam)}`,
         onclick: () => this.open(cam),
-      }, v.move, v.cover, h('div', { class: 'caption' }, v.name, v.badge));
+      }, v.move, v.cover, (this.shows('names') || this.shows('status')) &&
+        h('div', { class: 'caption' }, this.shows('names') && v.name, this.shows('status') && v.badge));
     }));
   }
 
@@ -528,10 +545,11 @@ class CamDeckCard extends HTMLElement {
       if (this.focus === cam && d) { this.thumbs = { ...d, ...this.thumbs }; this.renderStrip(cam); }
     });
 
+    const back = this.cams.length > 1 && this.shows('back') && btn('mdi:arrow-left', 'All cameras', () => this.open(null));
+    if (back && !this.shows('menu')) { back.classList.add('float'); v.stage.append(back); }
     return h('div', { class: 'focus' },
-      h('div', { class: 'bar' },
-        this.cams.length > 1 && btn('mdi:arrow-left', 'All cameras', () => this.open(null)),
-        v.name, v.badge, h('div', { class: 'tools' }, v.reset,
+      this.shows('menu') && h('div', { class: 'bar' },
+        back, this.shows('names') && v.name, this.shows('status') && v.badge, h('div', { class: 'tools' }, v.reset,
         ctl.ptz && this.config.tap_to_center && btn('mdi:crosshairs-gps', 'Calibrate tap to centre', () => this.calibrate(cam)),
         v.lock, v.qual, v.mute,
         btn('mdi:fullscreen', 'Full screen', () => this.fullscreen(cam)))),
@@ -650,10 +668,11 @@ class CamDeckCard extends HTMLElement {
   renderStrip(cam) {
     const v = this.views.get(cam);
     if (!v || !v.strip) return;
+    if (!this.shows('positions')) { v.strip.hidden = true; return; }
     const ctl = this.controls.get(cam);
     const blocked = this.blocked(cam);
     const list = blocked ? [] : this.positions(cam);
-    const canEdit = ctl.platform === 'tapo_control' && !!ctl.preset && !cam.positions && !blocked;
+    const canEdit = this.shows('edit') && ctl.platform === 'tapo_control' && !!ctl.preset && !cam.positions && !blocked;
     const key = JSON.stringify([list, canEdit, this.manage, this.active, this.confirming, this.moving, Object.values(this.thumbs).map((t) => t.at)]);
     if (key === v.stripKey) return;
     v.stripKey = key;
@@ -889,7 +908,7 @@ class CamDeckCard extends HTMLElement {
       return { x: ev.clientX - r.left, y: ev.clientY - r.top, w: r.width, h: r.height };
     };
     stage.addEventListener('pointerdown', (ev) => {
-      if (ev.button || ev.target.closest('.cover')) return;
+      if (ev.button || ev.target.closest('.cover,.float')) return;
       stage.setPointerCapture(ev.pointerId);
       pts.set(ev.pointerId, at(ev));
       if (pts.size === 1) drag = { ...at(ev), zx: this.zoom.x, zy: this.zoom.y, moved: false };
@@ -920,6 +939,7 @@ class CamDeckCard extends HTMLElement {
       if (!drag.moved && Math.hypot(dx, dy) < 8) return;
       drag.moved = true;
       if (this.zoom.k > 1) { this.setZoom(this.zoom.k, drag.zx + dx, drag.zy + dy); return; }
+      if (this.config.drag && this.locked && this.controls.get(cam).ptz) this.hud('Camera movement is locked');
       if (!this.config.drag || !this.canMove(cam) || this.calib) return;
       // The line always starts in the centre. Where it ends becomes the new centre.
       const f = this.fovOf(cam);
@@ -1055,7 +1075,9 @@ video{object-fit:contain;pointer-events:none}
 .tools{display:flex;gap:4px;margin-inline-start:auto}
 .tool{width:40px;height:40px;flex:none;border-radius:50%;display:grid;place-items:center}
 .tool.text{font-size:13px;font-weight:600}
-.tool:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
+.float{position:absolute;inset-block-start:10px;inset-inline-start:10px;background:rgba(0,0,0,.55);color:#fff}
+.tool:not(.float):hover{background:color-mix(in srgb,currentColor 10%,transparent)}
+.float:hover{background:rgba(0,0,0,.75)}
 .stage{position:relative;aspect-ratio:16/9;background:#000;overflow:hidden;touch-action:none;cursor:crosshair;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .line{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:0;transition:opacity .25s;fill:none;stroke:#fff;stroke-width:3;stroke-linecap:round;filter:drop-shadow(0 0 2px rgba(0,0,0,.8))}
 .line.on{opacity:1}
