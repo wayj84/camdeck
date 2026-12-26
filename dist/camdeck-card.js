@@ -911,7 +911,7 @@ class VideoMSE {
     }
 }
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 const h = (tag, props = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -1095,6 +1095,9 @@ function findControls(hass, cam) {
 /* ------------------------------------------------------------------ card */
 
 const DEFAULT_FOV = 75;
+const MIN_SHOW = 8000; // two busy cameras never swap faster than this
+const TOUCH_PAUSE = 60000; // motion leaves you alone this long after a touch
+const STUCK_AFTER = 120000; // some person sensors stay on for hours
 
 class CamDeckCard extends HTMLElement {
   constructor() {
@@ -1106,6 +1109,10 @@ class CamDeckCard extends HTMLElement {
     this.zoom = { k: 1, x: 0, y: 0 };
     this.locked = local.get('camdeck_locked') === '1';
     this.muted = true;
+    this.lastTouch = 0;
+    for (const type of ['pointerdown', 'keydown']) {
+      this.shadowRoot.addEventListener(type, () => { this.lastTouch = Date.now(); this.auto = null; }, true);
+    }
   }
 
   static getStubConfig(hass) {
@@ -1147,6 +1154,10 @@ class CamDeckCard extends HTMLElement {
                 name: { label: 'Name', selector: text },
                 sd_entity: { label: 'Low-quality camera entity (Tapo finds this itself)', selector: camera },
                 sd_url: { label: 'Low-quality stream address', selector: text },
+                motion_entity: {
+                  label: 'Motion sensors that bring up this camera',
+                  selector: { entity: { multiple: true, filter: { domain: 'binary_sensor' } } },
+                },
                 invert_pan: { label: 'Reverse left and right', selector: { boolean: {} } },
                 invert_tilt: { label: 'Reverse up and down', selector: { boolean: {} } },
               },
@@ -1155,6 +1166,8 @@ class CamDeckCard extends HTMLElement {
         },
         { name: 'columns', selector: { number: { min: 1, max: 6, mode: 'box' } } },
         { name: 'start', selector: text },
+        { name: 'active_entity', selector: { entity: { filter: { domain: ['input_select', 'select', 'input_text', 'sensor'] } } } },
+        { name: 'motion_hold', default: 30, selector: { number: { min: 5, max: 600, mode: 'box', unit_of_measurement: 's' } } },
         { name: 'drag', default: true, selector: { boolean: {} } },
         { name: 'tap_to_center', default: true, selector: { boolean: {} } },
       ],
@@ -1162,6 +1175,8 @@ class CamDeckCard extends HTMLElement {
         cameras: 'Cameras',
         columns: 'Most grid columns (blank fits the width)',
         start: 'Open on this camera (name; blank shows the grid)',
+        active_entity: 'Helper that automations use to choose the camera',
+        motion_hold: 'Stay on a camera after motion for',
         drag: 'Draw a line to pan and tilt',
         tap_to_center: 'Tap to centre',
       })[s.name] || s.name,
@@ -1175,12 +1190,14 @@ class CamDeckCard extends HTMLElement {
     this.cams = config.cameras.map((c, i) => {
       const cam = typeof c === 'string' ? (c.startsWith('camera.') ? { entity: c } : { url: c }) : { ...c };
       if (!cam.entity && !cam.url) throw new Error(`Camera ${i + 1} needs an entity or a url`);
+      cam.motion = [].concat(cam.motion_entity || []);
       cam.id = slug(cam.ptz_entity || cam.entity || cam.name || `camera_${i + 1}`);
       return cam;
     });
     this.config = { drag: true, tap_to_center: true, ...config };
     const start = this.cams.find((c) => config.start && (c.name === config.start || c.entity === config.start));
     this.focus = this.cams.length === 1 ? this.cams[0] : start || null;
+    this.auto = null;
     for (const p of this.players.values()) p.remove();
     this.players.clear();
     this.controls = null;
@@ -1192,7 +1209,12 @@ class CamDeckCard extends HTMLElement {
     this._hass = hass;
     for (const p of this.players.values()) p.hass = hass;
     if (!this.cams) return;
-    if (!old || !this.controls) { this.start(); return; }
+    if (!old || !this.controls) {
+      const wanted = this.wanted();
+      if (wanted !== undefined) this.focus = wanted;
+      this.start();
+      return;
+    }
     if (old.entities !== hass.entities) {
       this.controls = new Map(this.cams.map((c) => [c, findControls(hass, c)]));
     }
@@ -1201,6 +1223,7 @@ class CamDeckCard extends HTMLElement {
       return [c.entity, ctl.preset, ctl.privacy].some((e) => e && old.states[e] !== hass.states[e]);
     });
     if (changed || old.entities !== hass.entities) this.update();
+    this.follow(old);
   }
 
   get hass() { return this._hass; }
@@ -1214,8 +1237,63 @@ class CamDeckCard extends HTMLElement {
     this.render();
   }
 
+  /* --------------------------------------- choosing the camera by itself */
+
+  // The camera named by the helper, null for the grid, undefined for neither.
+  wanted() {
+    const st = this.config.active_entity && this.state(this.config.active_entity);
+    if (!st || this.cams.length < 2) return undefined;
+    const want = st.state.trim().toLowerCase();
+    if (['grid', 'all', 'none', 'off'].includes(want)) return null;
+    return this.cams.find((c) => [c.name, c.entity, c.url, this.nameOf(c)]
+      .some((n) => n && n.trim().toLowerCase() === want));
+  }
+
+  busy() {
+    const v = this.focus && this.views.get(this.focus);
+    return this.moving || !!this.calib || !!(v && v.form && !v.form.hidden);
+  }
+
+  follow(old) {
+    if (this.cams.length < 2 || !this.isConnected) return;
+    const id = this.config.active_entity;
+    if (id && old.states[id] && this.state(id) && old.states[id].state !== this.state(id).state) {
+      const cam = this.wanted();
+      if (cam !== undefined && !this.busy()) {
+        this.auto = null; // an automation's choice stays until it changes
+        if (cam !== this.focus) this.open(cam);
+      }
+      return;
+    }
+    const now = Date.now();
+    for (const cam of this.cams) {
+      const fired = cam.motion.some((e) => old.states[e] && this.state(e) &&
+        old.states[e].state === 'off' && this.state(e).state === 'on');
+      if (!fired) continue;
+      if (this.auto && this.auto.cam === cam) { this.auto.last = this.auto.fired = now; continue; }
+      if (this.blocked(cam) || this.busy() || now - this.lastTouch < TOUCH_PAUSE) continue;
+      if (this.auto ? now - this.auto.since < MIN_SHOW : this.focus === cam) continue;
+      const back = this.auto ? this.auto.back : this.focus;
+      this.open(cam);
+      this.auto = { cam, back, since: now, fired: now, last: now };
+      this.hud(`Motion at ${this.nameOf(cam)}`, 4000);
+      return;
+    }
+  }
+
+  checkReturn() {
+    const a = this.auto;
+    if (!a || this.busy()) return;
+    const now = Date.now();
+    // Real motion can outlast the hold time; a stuck sensor can't.
+    if (now - a.fired < STUCK_AFTER && a.cam.motion.some((e) => (this.state(e) || {}).state === 'on')) a.last = now;
+    if (now - a.last < (Number(this.config.motion_hold) || 30) * 1000) return;
+    this.auto = null;
+    this.open(a.back);
+  }
+
   connectedCallback() {
-    this.timer = setInterval(() => this.tick(), 1000);
+    this.timer = setInterval(() => { this.tick(); if (this.views) this.checkReturn(); }, 1000);
     if (this.cams && this._hass) this.render();
   }
 
@@ -1394,7 +1472,12 @@ class CamDeckCard extends HTMLElement {
         v.cover.hidden = !blocked;
         v.cover.replaceChildren(...this.renderCover(cam, blocked));
         if (blocked) { player.remove(); v.still.classList.remove('on'); }
-        else { v.holder.append(player); this.refreshStill(cam, v); }
+        else {
+          // A stream that was closed has no picture yet: show the snapshot meanwhile.
+          if (!player.live) { player.lastFrame = 0; player.lastTime = -1; player.waitingSince = Date.now(); }
+          v.holder.append(player);
+          this.refreshStill(cam, v);
+        }
       }
       const source = this.sourceFor(cam, v.hd);
       if (player.sourceKey && player.sourceKey !== JSON.stringify(source)) {
@@ -1466,7 +1549,7 @@ class CamDeckCard extends HTMLElement {
   }
 
   fullscreen(cam) {
-    const el = this.shadowRoot.querySelector('.focus');
+    const el = this; // not the view inside, which is rebuilt on every switch
     if (document.fullscreenElement) document.exitFullscreen();
     else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
     else {
@@ -1909,8 +1992,9 @@ video{object-fit:contain;pointer-events:none}
 .form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:0 10px 12px}
 .form input{font:inherit;font-size:16px;flex:1 1 160px;min-width:0;padding:8px 10px;border-radius:8px;border:1px solid var(--divider-color,#999);background:transparent;color:inherit}
 .error{color:var(--error-color,#db4437);font-size:13px}
-.focus:fullscreen{height:100%;justify-content:center}
-.focus:fullscreen .stage{flex:1;min-height:0;aspect-ratio:auto!important}
+:host(:fullscreen){background:#000;overflow:auto}
+:host(:fullscreen) ha-card,:host(:fullscreen) .focus{height:100%}
+:host(:fullscreen) .stage{flex:1;min-height:0;aspect-ratio:auto!important}
 @media (prefers-reduced-motion:reduce){.line,.hud{transition:none}}
 `;
 

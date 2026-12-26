@@ -32,17 +32,39 @@ Tapo cameras turn in 5° steps, with a 5° minimum.
 
 **If tap to centre misses,** press the crosshair button and tap the same object twice when asked. It measures how wide the lens sees.
 
+## Switching cameras automatically
+
+**With motion:** give each camera its motion sensors. The card opens that camera when a sensor turns on, stays for `motion_hold` seconds after the last motion, then goes back to what it was showing. Touching the card pauses this for a minute.
+
+**With an automation:** create a dropdown helper with your camera names plus `Grid`, and set it as `active_entity`. When the helper changes, the card opens that camera. It stays there until the helper changes again, so finish the automation by setting `Grid`:
+
+```yaml
+actions:
+  - action: input_select.select_option
+    target: { entity_id: input_select.camdeck_camera }
+    data: { option: Driveway }
+  - delay: "00:01:00"
+  - action: input_select.select_option
+    target: { entity_id: input_select.camdeck_camera }
+    data: { option: Grid }
+```
+
+Both work only on screens that are showing the card.
+
 ## Settings
 
 ```yaml
 type: custom:camdeck-card
 columns: 3              # at most this many; narrow screens get fewer
 start: Driveway         # open on this camera
+active_entity: input_select.camdeck_camera   # lets automations choose the camera
+motion_hold: 30         # seconds to stay after motion
 drag: true              # draw a line to pan and tilt
 tap_to_center: true
 cameras:
   - entity: camera.driveway_hd_stream     # Tapo: SD stream and controls are found for you
     name: Driveway
+    motion_entity: binary_sensor.driveway_motion   # one, or a list
   - url: my_go2rtc_stream                 # video from a go2rtc stream name...
     ptz_entity: camera.shed_hd_stream     # ...moved through this Tapo or ONVIF camera
     name: Shed
